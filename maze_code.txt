@@ -1,0 +1,330 @@
+#include <Adafruit_GFX.h>
+#include <Adafruit_ST7735.h>
+#include <SPI.h>
+
+// TFT SPI Pins
+#define TFT_CS     10
+#define TFT_RST    9
+#define TFT_DC     8  // Labeled AO on the display
+
+Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_RST);
+
+// IR Sensor Pins (Active LOW)
+const int sensorStart = 2;
+const int sensorBuff  = 3; // -20s Buff Point
+const int sensorEnd   = 4;
+
+// Game States
+// 0 = Arcade Title Screen
+// 1 = Racing (Centered Giant Timer + Buff)
+// 2 = Smooth "YOU WON!" Celebration
+// 3 = Final Scoreboard & Best Score
+int gameState = 0;
+
+unsigned long startTime = 0;
+unsigned long lastTimerDraw = 0;
+unsigned long lastBlinkTime = 0;
+unsigned long buffFlashEnd = 0;
+unsigned long winAnimStart = 0;
+
+bool blinkState = true;
+bool buffUsed = false;
+bool buffBannerCleared = true;
+bool isNewRecord = false;
+int prevTimerLen = 0;
+
+float finalTimeSec = 0.0;
+float bestTimeSec = 9999.0;
+
+// Helper: Print any text mathematically centered on the 160px wide screen
+void drawCenteredText(const char* text, int y, uint8_t size, uint16_t color, uint16_t bg) {
+  int len = strlen(text);
+  int textWidth = (len * 6 * size) - size; // Default GFX font is 5px + 1px gap
+  int x = (160 - textWidth) / 2;
+  if (x < 6) x = 6;
+
+  tft.setTextSize(size);
+  tft.setTextColor(color, bg);
+  tft.setCursor(x, y);
+  tft.print(text);
+}
+
+// Helper: Draw double neon arcade border
+void drawArcadeBorder(uint16_t outerColor, uint16_t innerColor) {
+  tft.drawRect(0, 0, 160, 128, outerColor);
+  tft.drawRect(1, 1, 158, 126, outerColor);
+  tft.drawRect(4, 4, 152, 120, innerColor);
+}
+
+// Signed race time calculation (always applies full -20.0s buff)
+float getCurrentRaceTime() {
+  long elapsedMs = (long)(millis() - startTime);
+  if (buffUsed) {
+    elapsedMs -= 20000L;
+  }
+  float sec = elapsedMs / 1000.0;
+  if (sec > -0.05 && sec < 0.0) {
+    sec = 0.0; // Avoid displaying "-0.0"
+  }
+  return sec;
+}
+
+// Screen 0: Retro Arcade Title Screen
+void drawTitleScreen() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawArcadeBorder(ST77XX_CYAN, ST77XX_MAGENTA);
+
+  // Corner arcade rivets
+  tft.fillCircle(9, 9, 2, ST77XX_YELLOW);
+  tft.fillCircle(150, 9, 2, ST77XX_YELLOW);
+  tft.fillCircle(9, 118, 2, ST77XX_YELLOW);
+  tft.fillCircle(150, 118, 2, ST77XX_YELLOW);
+
+  // Drop-shadow title: "MAZE"
+  int mazeWidth = (4 * 6 * 3) - 3;
+  int mazeX = (160 - mazeWidth) / 2;
+  tft.setTextSize(3);
+  tft.setTextColor(ST77XX_BLUE);
+  tft.setCursor(mazeX + 2, 17);
+  tft.print("MAZE");
+  tft.setTextColor(ST77XX_YELLOW);
+  tft.setCursor(mazeX, 15);
+  tft.print("MAZE");
+
+  drawCenteredText("RUNNER", 45, 2, ST77XX_CYAN, ST77XX_BLACK);
+
+  // Show Best Time if a race has already been completed
+  if (bestTimeSec < 9990.0) {
+    char numBuf[10], bestLine[22];
+    dtostrf(bestTimeSec, 1, 1, numBuf);
+    snprintf(bestLine, sizeof(bestLine), "BEST: %ss", numBuf);
+    drawCenteredText(bestLine, 74, 1, ST77XX_GREEN, ST77XX_BLACK);
+  }
+}
+
+// Screen 1: Setup Racing HUD
+void drawRaceHUD() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawArcadeBorder(ST77XX_BLUE, ST77XX_CYAN);
+
+  // Top Header Bar
+  tft.fillRect(6, 6, 148, 22, ST77XX_BLUE);
+  drawCenteredText("TIME", 10, 2, ST77XX_WHITE, ST77XX_BLUE);
+
+  // Bottom Status Bar
+  tft.fillRect(6, 98, 148, 24, ST77XX_BLACK);
+  drawCenteredText("BUFF POINT: -20s", 106, 1, ST77XX_YELLOW, ST77XX_BLACK);
+  prevTimerLen = 0;
+}
+
+// Start a new race cleanly
+void startRace() {
+  tft.fillScreen(ST77XX_GREEN);
+  drawArcadeBorder(ST77XX_WHITE, ST77XX_BLACK);
+  drawCenteredText("GO!", 48, 4, ST77XX_BLACK, ST77XX_GREEN);
+  delay(250);
+
+  startTime = millis();
+  lastTimerDraw = 0;
+  buffUsed = false;
+  buffBannerCleared = true;
+  prevTimerLen = 0;
+  gameState = 1;
+  drawRaceHUD();
+}
+
+// Screen 3: Final Scoreboard & Best Score
+void drawScoreboard() {
+  tft.fillScreen(ST77XX_BLACK);
+  drawArcadeBorder(ST77XX_YELLOW, ST77XX_BLUE);
+
+  drawCenteredText("YOUR TIME", 10, 1, ST77XX_CYAN, ST77XX_BLACK);
+
+  // Format Final Time centered
+  char numBuf[10], timeStr[12];
+  dtostrf(finalTimeSec, 1, 1, numBuf);
+  snprintf(timeStr, sizeof(timeStr), "%ss", numBuf);
+  drawCenteredText(timeStr, 22, 3, ST77XX_WHITE, ST77XX_BLACK);
+
+  // Show buff confirmation if used
+  if (buffUsed) {
+    drawCenteredText("(-20s BUFF APPLIED)", 49, 1, ST77XX_GREEN, ST77XX_BLACK);
+  }
+
+  // Divider Line
+  tft.drawFastHLine(10, 61, 140, ST77XX_MAGENTA);
+  tft.drawFastHLine(10, 62, 140, ST77XX_MAGENTA);
+
+  // Best Time Section
+  if (isNewRecord) {
+    drawCenteredText("* NEW BEST SCORE! *", 68, 1, ST77XX_GREEN, ST77XX_BLACK);
+  } else {
+    drawCenteredText("BEST SCORE", 68, 1, ST77XX_YELLOW, ST77XX_BLACK);
+  }
+
+  char bestNum[10], bestStr[12];
+  dtostrf(bestTimeSec, 1, 1, bestNum);
+  snprintf(bestStr, sizeof(bestStr), "%ss", bestNum);
+  drawCenteredText(bestStr, 82, 2, ST77XX_YELLOW, ST77XX_BLACK);
+}
+
+void setup() {
+  pinMode(sensorStart, INPUT);
+  pinMode(sensorBuff, INPUT);
+  pinMode(sensorEnd, INPUT);
+
+  tft.initR(INITR_BLACKTAB); // Try INITR_GREENTAB or INITR_REDTAB if colors are inverted
+  tft.setRotation(1);        // Landscape: 160x128
+
+  drawTitleScreen();
+}
+
+void loop() {
+  int startVal = digitalRead(sensorStart);
+  int buffVal  = digitalRead(sensorBuff);
+  int endVal   = digitalRead(sensorEnd);
+
+  switch (gameState) {
+
+    // ==========================================
+    // STATE 0: ARCADE TITLE SCREEN
+    // ==========================================
+    case 0:
+      if (millis() - lastBlinkTime >= 500) {
+        lastBlinkTime = millis();
+        blinkState = !blinkState;
+        drawCenteredText(
+          "CROSS START TO PLAY", 96, 1,
+          blinkState ? ST77XX_WHITE : ST77XX_BLACK,
+          ST77XX_BLACK
+        );
+      }
+
+      if (startVal == LOW) {
+        startRace();
+      }
+      break;
+
+    // ==========================================
+    // STATE 1: RACING (CENTERED GIANT TIMER + BUFF)
+    // ==========================================
+    case 1:
+      // Buff Sensor Triggered (Pin 3) - One time per run
+      if (buffVal == LOW && !buffUsed) {
+        buffUsed = true;
+
+        // Flash bright green "-20s BUFF!" banner
+        tft.fillRect(6, 98, 148, 24, ST77XX_GREEN);
+        drawCenteredText("-20s BUFF!", 102, 2, ST77XX_BLACK, ST77XX_GREEN);
+
+        buffFlashEnd = millis() + 1800;
+        buffBannerCleared = false;
+        lastTimerDraw = 0; // Force immediate timer redraw
+      }
+
+      // Settle bottom banner after flash
+      if (buffUsed && !buffBannerCleared && millis() > buffFlashEnd) {
+        buffBannerCleared = true;
+        tft.fillRect(6, 98, 148, 24, ST77XX_BLACK);
+        drawCenteredText("BUFF ACTIVE (-20s)", 106, 1, ST77XX_GREEN, ST77XX_BLACK);
+      }
+
+      // Update Giant Centered Timer every 100ms
+      if (millis() - lastTimerDraw >= 100) {
+        lastTimerDraw = millis();
+        float currentSec = getCurrentRaceTime();
+
+        char timeBuf[10];
+        dtostrf(currentSec, 1, 1, timeBuf); // No leading spaces!
+        int curLen = strlen(timeBuf);
+
+        // Clear timer band only when digit count changes (prevents flicker & ghost digits)
+        if (curLen != prevTimerLen) {
+          tft.fillRect(8, 42, 144, 40, ST77XX_BLACK);
+          prevTimerLen = curLen;
+        }
+
+        // Color code: Cyan if negative bonus time, Green if buff active, Yellow normally
+        uint16_t timerColor = ST77XX_YELLOW;
+        if (currentSec < 0.0) {
+          timerColor = ST77XX_CYAN;
+        } else if (buffUsed) {
+          timerColor = ST77XX_GREEN;
+        }
+
+        drawCenteredText(timeBuf, 46, 4, timerColor, ST77XX_BLACK);
+      }
+
+      // Finish Sensor Triggered (Pin 4)
+      if (endVal == LOW) {
+        finalTimeSec = getCurrentRaceTime();
+
+        if (finalTimeSec < bestTimeSec) {
+          bestTimeSec = finalTimeSec;
+          isNewRecord = true;
+        } else {
+          isNewRecord = false;
+        }
+
+        // Prep clean background once for flicker-free celebration
+        tft.fillScreen(ST77XX_BLACK);
+        winAnimStart = millis();
+        lastBlinkTime = 0;
+        gameState = 2;
+      }
+      break;
+
+    // ==========================================
+    // STATE 2: SMOOTH "YOU WON!" ANIMATION (3.5s)
+    // ==========================================
+    case 2:
+      if (millis() - lastBlinkTime >= 200) {
+        lastBlinkTime = millis();
+        blinkState = !blinkState;
+
+        drawArcadeBorder(
+          blinkState ? ST77XX_YELLOW : ST77XX_CYAN,
+          blinkState ? ST77XX_GREEN  : ST77XX_MAGENTA
+        );
+
+        // Animated arcade corner sparks
+        uint16_t sparkColor = blinkState ? ST77XX_WHITE : ST77XX_YELLOW;
+        tft.fillCircle(14, 14, 3, sparkColor);
+        tft.fillCircle(145, 14, 3, sparkColor);
+        tft.fillCircle(14, 113, 3, sparkColor);
+        tft.fillCircle(145, 113, 3, sparkColor);
+
+        // Giant Centered "YOU" & "WON!"
+        drawCenteredText("YOU",  24, 4, blinkState ? ST77XX_GREEN  : ST77XX_YELLOW, ST77XX_BLACK);
+        drawCenteredText("WON!", 70, 4, blinkState ? ST77XX_YELLOW : ST77XX_WHITE,  ST77XX_BLACK);
+      }
+
+      if (millis() - winAnimStart >= 3500) {
+        drawScoreboard();
+        winAnimStart = millis(); // Start replay cooldown
+        lastBlinkTime = 0;
+        gameState = 3;
+      }
+      break;
+
+    // ==========================================
+    // STATE 3: SCOREBOARD & REPLAY TRIGGER
+    // ==========================================
+    case 3:
+      if (millis() - lastBlinkTime >= 500) {
+        lastBlinkTime = millis();
+        blinkState = !blinkState;
+        drawCenteredText(
+          "START SENSOR = REPLAY", 108, 1,
+          blinkState ? ST77XX_WHITE : ST77XX_BLACK,
+          ST77XX_BLACK
+        );
+      }
+
+      // 2.5-second cooldown before allowing Start sensor to launch a new run
+      if (millis() - winAnimStart > 2500 && startVal == LOW) {
+        startRace();
+      }
+      break;
+  }
+}

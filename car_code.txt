@@ -1,0 +1,167 @@
+#include <Adafruit_GFX.h>    // Core graphics library
+#include <Adafruit_ST7735.h> // Hardware-specific library for ST7735
+#include <SPI.h>
+
+// TFT Display Pin Definitions
+#define TFT_CS     10
+#define TFT_RST    9
+#define TFT_DC     8  // Labeled "AO" on your display
+
+// Initialize ST7735 TFT library (Hardware SPI uses Pin 11 for SDA and Pin 13 for SCK)
+Adafruit_ST7735 tft = Adafruit_ST7735(TFT_CS, TFT_DC, TFT_RST);
+
+// IR Sensor Pin Definitions
+const int sensorStart = 2;
+const int sensorCheckpoint = 3;
+const int sensorEnd = 4;
+
+// Game States
+// 0 = Ready at Start
+// 1 = Racing (Before Checkpoint)
+// 2 = Racing (After Checkpoint)
+// 3 = Finished
+int gameState = 0;
+
+unsigned long startTime = 0;
+unsigned long checkpointTime = 0;
+unsigned long finalTime = 0;
+unsigned long lastDisplayUpdate = 0;
+
+void setup() {
+  // Initialize IR sensor pins
+  pinMode(sensorStart, INPUT);
+  pinMode(sensorCheckpoint, INPUT);
+  pinMode(sensorEnd, INPUT);
+
+  // Initialize TFT screen
+  // Note: If colors look inverted or edges are cut off, try INITR_GREENTAB or INITR_REDTAB
+  tft.initR(INITR_BLACKTAB); 
+  tft.setRotation(1); // Landscape mode (160x128)
+  tft.fillScreen(ST77XX_BLACK);
+
+  // Display Start Screen
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setTextSize(2);
+  tft.setCursor(12, 35);
+  tft.println("RC Maze Game");
+
+  tft.setTextColor(ST77XX_WHITE);
+  tft.setTextSize(1);
+  tft.setCursor(25, 75);
+  tft.println("Place car at Start...");
+}
+
+void loop() {
+  int startVal = digitalRead(sensorStart);
+  int checkpointVal = digitalRead(sensorCheckpoint);
+  int endVal = digitalRead(sensorEnd);
+
+  switch (gameState) {
+    case 0: // Waiting to cross Start sensor
+      if (startVal == LOW) {
+        startTime = millis();
+        gameState = 1;
+
+        tft.fillScreen(ST77XX_BLACK);
+        tft.setTextColor(ST77XX_GREEN);
+        tft.setTextSize(2);
+        tft.setCursor(10, 15);
+        tft.println("GO!");
+        
+        delay(500); // Prevent double trigger
+      }
+      break;
+
+    case 1: // Racing before Checkpoint
+      updateLiveTimer(45); // Show live timer on screen
+
+      if (checkpointVal == LOW) {
+        checkpointTime = millis() - startTime;
+        gameState = 2;
+
+        // Display Checkpoint Time without stopping timer
+        tft.fillRect(0, 75, 160, 45, ST77XX_BLACK); // Clear bottom area
+        tft.setTextColor(ST77XX_YELLOW);
+        tft.setTextSize(1);
+        tft.setCursor(10, 80);
+        tft.println("Checkpoint:");
+        
+        tft.setTextSize(2);
+        tft.setCursor(10, 95);
+        tft.print(checkpointTime / 1000.0, 2);
+        tft.println(" s");
+
+        delay(500);
+      } 
+      else if (endVal == LOW) { // In case checkpoint was bypassed
+        finishGame();
+      }
+      break;
+
+    case 2: // Checkpoint passed, racing to End
+      updateLiveTimer(45); // Keep updating live timer
+
+      if (endVal == LOW) {
+        finishGame();
+      }
+      break;
+
+    case 3: // Game Finished
+      // Screen stays on results until Arduino Reset button is pressed
+      break;
+  }
+}
+
+// Helper function to smoothly update the running timer every 100ms
+void updateLiveTimer(int yPos) {
+  if (millis() - lastDisplayUpdate >= 100) {
+    lastDisplayUpdate = millis();
+    float elapsed = (millis() - startTime) / 1000.0;
+
+    // Overwrite previous numbers using background color to prevent flickering
+    tft.setTextColor(ST77XX_WHITE, ST77XX_BLACK); 
+    tft.setTextSize(2);
+    tft.setCursor(10, yPos);
+    tft.print("Time: ");
+    tft.print(elapsed, 1);
+    tft.print("s  ");
+  }
+}
+
+// Helper function when crossing the finish line
+void finishGame() {
+  finalTime = millis() - startTime;
+  gameState = 3;
+
+  tft.fillScreen(ST77XX_BLACK);
+  
+  // Header
+  tft.setTextColor(ST77XX_GREEN);
+  tft.setTextSize(2);
+  tft.setCursor(20, 10);
+  tft.println("FINISHED!");
+
+  // Checkpoint Result
+  tft.setTextColor(ST77XX_YELLOW);
+  tft.setTextSize(1);
+  tft.setCursor(10, 45);
+  tft.println("Checkpoint Time:");
+  tft.setTextSize(2);
+  tft.setCursor(10, 58);
+  if (checkpointTime > 0) {
+    tft.print(checkpointTime / 1000.0, 2);
+    tft.println(" sec");
+  } else {
+    tft.println("Skipped");
+  }
+
+  // Final Result
+  tft.setTextColor(ST77XX_CYAN);
+  tft.setTextSize(1);
+  tft.setCursor(10, 88);
+  tft.println("Final End Time:");
+  tft.setTextSize(2);
+  tft.setCursor(10, 101);
+  tft.print(finalTime / 1000.0, 2);
+  tft.println(" sec");
+}
