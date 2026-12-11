@@ -1,0 +1,2 @@
+# ESP32-RC-Maze-Runner-Automated-IR-Timing-Arena.
+Built a compact ESP32-C3 RC maze car (N20 gear motors, TB6612FNG driver, 3D-printed OpenSCAD/Inventor chassis) paired with a 1m × 1m wooden maze featuring IR break-beam sensors and a 1.8" TFT display for automated lap timing. Used Claude to help debug and structure the ESP32 firmware, troubleshoot sensor/display integration, and document the build.
